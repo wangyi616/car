@@ -1,0 +1,45 @@
+#include "stm32f10x.h"
+
+int main(void)
+{
+    GPIO_InitTypeDef GPIO_InitStructure;
+
+    /* 1. 同时开启 GPIOA、GPIOB、GPIOC 三个组的时钟 */
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB | RCC_APB2Periph_GPIOC, ENABLE);
+
+    /* 2. 配置 PC13 为推挽输出（用来当指示灯） */
+    GPIO_InitStructure.GPIO_Pin   = GPIO_Pin_13;
+    GPIO_InitStructure.GPIO_Mode  = GPIO_Mode_Out_PP;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_2MHz;
+    GPIO_Init(GPIOC, &GPIO_InitStructure);
+
+    /* 3. 配置 PA2, PA3, PA4, PA5 为上拉输入（一次配 4 个脚） */
+    GPIO_InitStructure.GPIO_Pin  = GPIO_Pin_2 | GPIO_Pin_3 | GPIO_Pin_4 | GPIO_Pin_5;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
+    GPIO_Init(GPIOA, &GPIO_InitStructure);
+
+    /* 4. 配置 PB0 为上拉输入 */
+    GPIO_InitStructure.GPIO_Pin  = GPIO_Pin_0;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
+    GPIO_Init(GPIOB, &GPIO_InitStructure);
+
+    while (1)
+    {
+        /* 读取 5 路灰度的状态 */
+        uint8_t s1 = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_2);
+        uint8_t s2 = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_3);
+        uint8_t s3 = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_4);
+        uint8_t s4 = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_5);
+        uint8_t s5 = GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_0);
+
+        /* 只要任意一路检测到黑线（如果是低电平有效，就把 == 1 改成 == 0） */
+        if (s1 == 1 || s2 == 1 || s3 == 1 || s4 == 1 || s5 == 1)
+        {
+            GPIO_ResetBits(GPIOC, GPIO_Pin_13);  /* 压到黑线 -> 板载灯亮 */
+        }
+        else
+        {
+            GPIO_SetBits(GPIOC, GPIO_Pin_13);    /* 全在白区 -> 板载灯灭 */
+        }
+    }
+}

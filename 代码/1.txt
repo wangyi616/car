@@ -1,0 +1,25 @@
+#include "stm32f10x.h"
+
+static void delay_ms(volatile uint32_t ms)
+{
+    while (ms--) {
+        volatile uint32_t i = 7200;
+        while (i--) {}
+    }
+}
+
+int main(void)
+{
+    /* 1. 开启 GPIOC 时钟 */
+    RCC->APB2ENR |= RCC_APB2ENR_IOPCEN;
+
+    /* 2. 配置 PC13 为推挽输出 (2MHz) */
+    GPIOC->CRH &= ~(0xFU << 20);
+    GPIOC->CRH |=  (0x2U << 20);
+
+    while (1)
+    {
+        GPIOC->ODR ^= (1U << 13);  /* 翻转 PC13 电平 */
+        delay_ms(500);             /* 延时约 0.5 秒 */
+    }
+}

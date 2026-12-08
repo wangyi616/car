@@ -1,0 +1,51 @@
+#include "stm32f10x.h"
+#include "oled.h"
+
+int main(void)
+{
+    GPIO_InitTypeDef GPIO_InitStructure;
+
+    /* 1. 开启 GPIOA, GPIOB, GPIOC 时钟 */
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB | RCC_APB2Periph_GPIOC, ENABLE);
+
+    /* 2. 配置 PC13 为推挽输出 (指示灯) */
+    GPIO_InitStructure.GPIO_Pin   = GPIO_Pin_13;
+    GPIO_InitStructure.GPIO_Mode  = GPIO_Mode_Out_PP;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_2MHz;
+    GPIO_Init(GPIOC, &GPIO_InitStructure);
+
+    /* 3. 配置 5 路灰度输入: PA2, PA3, PA4, PA5, PB0 */
+    GPIO_InitStructure.GPIO_Pin  = GPIO_Pin_2 | GPIO_Pin_3 | GPIO_Pin_4 | GPIO_Pin_5;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
+    GPIO_Init(GPIOA, &GPIO_InitStructure);
+
+    GPIO_InitStructure.GPIO_Pin  = GPIO_Pin_0;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
+    GPIO_Init(GPIOB, &GPIO_InitStructure);
+
+    /* 4. 初始化 OLED 屏幕 */
+    OLED_Init();
+    OLED_ShowString(1, 1, "2024-H Car Test");
+    OLED_ShowString(2, 1, "Gray:");
+
+    while (1)
+    {
+        uint8_t s1 = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_2);
+        uint8_t s2 = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_3);
+        uint8_t s3 = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_4);
+        uint8_t s4 = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_5);
+        uint8_t s5 = GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_0);
+
+        /* 在第 3 行实时显示 5 路灰度的 0/1 状态 */
+        OLED_ShowNum(3, 1,  s1, 1);
+        OLED_ShowNum(3, 3,  s2, 1);
+        OLED_ShowNum(3, 5,  s3, 1);
+        OLED_ShowNum(3, 7,  s4, 1);
+        OLED_ShowNum(3, 9,  s5, 1);
+
+        if (s1 || s2 || s3 || s4 || s5)
+            GPIO_ResetBits(GPIOC, GPIO_Pin_13);  /* 有压线 -> 灯亮 */
+        else
+            GPIO_SetBits(GPIOC, GPIO_Pin_13);    /* 全白区 -> 灯灭 */
+    }
+}

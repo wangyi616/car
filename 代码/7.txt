@@ -1,0 +1,73 @@
+#include "stm32f10x.h"
+#include "oled.h"
+#include "mpu6050.h"
+#include "encoder.h"
+
+static void SysTick_Init_10ms(void)
+{
+    SysTick->LOAD = 720000 - 1;
+    SysTick->VAL  = 0;
+    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_ENABLE_Msk;
+}
+
+int main(void)
+{
+    GPIO_InitTypeDef GPIO_InitStructure;
+    uint8_t oled_cnt = 0;
+    int32_t total_L = 0, total_R = 0;
+    float yaw = 0.0f;
+
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB, ENABLE);
+
+    /* 5 路灰度输入 */
+    GPIO_InitStructure.GPIO_Pin  = GPIO_Pin_2 | GPIO_Pin_3 | GPIO_Pin_4 | GPIO_Pin_5;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
+    GPIO_Init(GPIOA, &GPIO_InitStructure);
+
+    GPIO_InitStructure.GPIO_Pin  = GPIO_Pin_0;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
+    GPIO_Init(GPIOB, &GPIO_InitStructure);
+
+    OLED_Init();
+    OLED_ShowString(1, 1, "Calibrating...");
+
+    MPU6050_Init();
+    MPU6050_Calibrate();
+    Encoder_Init();
+
+    OLED_Clear();
+    OLED_ShowString(1, 1, "Yaw :");
+    OLED_ShowString(2, 1, "EncL:");
+    OLED_ShowString(3, 1, "EncR:");
+    OLED_ShowString(4, 1, "Gray:");
+
+    SysTick_Init_10ms();
+
+    while (1)
+    {
+        while (!(SysTick->CTRL & SysTick_CTRL_COUNTFLAG_Msk));
+
+        /* 1. 每 10ms 更新陀螺仪角度 */
+        yaw = MPU6050_UpdateYaw(0.01f);
+
+        /* 2. 每 10ms 累加左右轮编码器脉冲 */
+        total_L += Encoder_GetLeft();
+        total_R += Encoder_GetRight();
+
+        /* 3. 每 50ms 刷新一次屏幕 */
+        oled_cnt++;
+        if (oled_cnt >= 5)
+        {
+            oled_cnt = 0;
+            OLED_ShowSignedNum(1, 6, (int32_t)yaw, 3);
+            OLED_ShowSignedNum(2, 6, total_L, 6);
+            OLED_ShowSignedNum(3, 6, total_R, 6);
+
+            OLED_ShowNum(4, 7,  GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_2), 1);
+            OLED_ShowNum(4, 9,  GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_3), 1);
+            OLED_ShowNum(4, 11, GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_4), 1);
+            OLED_ShowNum(4, 13, GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_5), 1);
+            OLED_ShowNum(4, 15, GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_0), 1);
+        }
+    }
+}

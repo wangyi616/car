@@ -1,0 +1,12 @@
+Objects/
+Listings/
+DebugConfig/
+*.uvguix.*
+*.build_log.htm
+*.crf
+*.d
+*.o
+__pycache__/
+AndroidApp/.gradle/
+AndroidApp/app/build/
+AndroidApp/local.properties
