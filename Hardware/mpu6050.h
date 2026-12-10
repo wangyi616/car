@@ -26,8 +26,10 @@ float MPU6050_GetYaw(void);
 float MPU6050_GetTotalYaw(void);
 void MPU6050_ResetYaw(void);
 
-/* 读取/调整陀螺仪灵敏度比例系数 (用于跑圈自动校准精度) */
+/* 读取/调整陀螺仪灵敏度比例系数与零偏 (用于跑圈及过点静止校准) */
 float MPU6050_GetGyroScale(void);
 void MPU6050_SetGyroScale(float scale);
+float MPU6050_GetBias(void);
+void MPU6050_SetBias(float bias);
 
 #endif

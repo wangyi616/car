@@ -241,3 +241,13 @@ void MPU6050_SetGyroScale(float scale)
         gyro_lsb_per_dps = scale;
     }
 }
+
+float MPU6050_GetBias(void)
+{
+    return gz_bias;
+}
+
+void MPU6050_SetBias(float bias)
+{
+    gz_bias = bias;
+}

@@ -29,7 +29,6 @@ static volatile uint8_t fsm_step = 0;
 static volatile uint8_t loop_cnt = 0;
 static float seg_start_dist = 0.0f;
 static float target_yaw = 0.0f;
-static float semi_turn_dir = 1.0f; /* 记录半圆弧转向方向 (+1 或 -1), 用于自动适配题目3左右对称 */
 
 static float err_i_L = 0.0f, err_i_R = 0.0f;
 static float last_gray_err = 0.0f;
@@ -47,6 +46,11 @@ static volatile uint8_t map_updated = 0;
 static volatile uint8_t gyro_tune_updated = 0;
 static uint8_t  gray_lost_cnt = 0;
 static uint8_t  gray_hit_cnt = 0;
+
+/* 过 A/B/C/D 点短暂停顿 0.35s + 闪灯 + 无损更新零偏 */
+static uint8_t  vertex_pause_cnt = 0;
+static int32_t  vertex_bias_sum = 0;
+static uint8_t  vertex_bias_samples = 0;
 
 float Control_GetMinAngle(void)
 {
@@ -145,7 +149,14 @@ void Control_Init(void)
 {
     GPIO_InitTypeDef GPIO_InitStructure;
 
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB, ENABLE);
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB | RCC_APB2Periph_GPIOC, ENABLE);
+
+    /* PC13 板载 LED (到达 A/B/C/D 点闪烁提示) */
+    GPIO_InitStructure.GPIO_Pin   = GPIO_Pin_13;
+    GPIO_InitStructure.GPIO_Mode  = GPIO_Mode_Out_PP;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_2MHz;
+    GPIO_Init(GPIOC, &GPIO_InitStructure);
+    GPIO_SetBits(GPIOC, GPIO_Pin_13);
 
     GPIO_InitStructure.GPIO_Pin  = GPIO_Pin_2 | GPIO_Pin_3 | GPIO_Pin_4 | GPIO_Pin_5;
     GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
@@ -180,6 +191,9 @@ void Control_Start(void)
     arc_start_yaw = 0.0f;
     gray_lost_cnt = 0;
     gray_hit_cnt = 0;
+    vertex_pause_cnt = 0;
+    vertex_bias_sum = 0;
+    vertex_bias_samples = 0;
     fsm_step = 1;
     is_running = 1;
 }
@@ -230,11 +244,37 @@ void Control_10ms_Loop(void)
 {
     float seg_dist, total_diag_angle;
     float min_straight_guard = g_car_cfg.dist_AB * 0.5f;
-    float min_arc_guard      = g_car_cfg.dist_BC * 1.1f;
 
     if (!is_running)
     {
         Motor_Stop();
+        return;
+    }
+
+    /* 若处于 A/B/C/D 顶点短暂停顿状态 (350ms): 刹停 + 亮灯 + 静止更新陀螺仪零偏 */
+    if (vertex_pause_cnt > 0)
+    {
+        Motor_Stop();
+        GPIO_ResetBits(GPIOC, GPIO_Pin_13); /* 点亮 PC13 提示到达顶点 */
+        if (vertex_pause_cnt <= 25)         /* 前 100ms 等车身彻底停稳, 后 250ms 采样零偏 */
+        {
+            vertex_bias_sum += MPU6050_GetGyroZ_Raw();
+            vertex_bias_samples++;
+        }
+        vertex_pause_cnt--;
+        if (vertex_pause_cnt == 0)
+        {
+            if (vertex_bias_samples > 0)
+            {
+                float new_bias = (float)vertex_bias_sum / (float)vertex_bias_samples;
+                MPU6050_SetBias(0.5f * MPU6050_GetBias() + 0.5f * new_bias);
+            }
+            GPIO_SetBits(GPIOC, GPIO_Pin_13); /* 熄灭 LED */
+            err_i_L = 0.0f;
+            err_i_R = 0.0f;
+            seg_start_dist = Odom_GetTotalDist();
+            arc_start_yaw = Odom_GetYaw();
+        }
         return;
     }
 
@@ -286,14 +326,18 @@ void Control_10ms_Loop(void)
                 if (seg_dist > min_straight_guard && gray_hit_cnt >= 2)
                 {
                     seg_start_dist = Odom_GetTotalDist();
+                    arc_start_yaw = Odom_GetYaw();
                     gray_lost_cnt = 0;
+                    vertex_pause_cnt = 35;
+                    vertex_bias_sum = 0;
+                    vertex_bias_samples = 0;
                     fsm_step++;
                 }
             }
             else if (fsm_step == 2 || fsm_step == 4) /* 半圆弧段 */
             {
                 Drive_Gray_Track(base_speed_slow);
-                if (seg_dist > min_arc_guard && gray_lost_cnt >= 4)
+                if (fabsf(WrapAngle180(Odom_GetYaw() - arc_start_yaw)) >= 140.0f && gray_lost_cnt >= 4)
                 {
                     if (fsm_step == 4)
                     {
@@ -303,6 +347,9 @@ void Control_10ms_Loop(void)
                     {
                         seg_start_dist = Odom_GetTotalDist();
                         gray_hit_cnt = 0;
+                        vertex_pause_cnt = 35;
+                        vertex_bias_sum = 0;
+                        vertex_bias_samples = 0;
                         fsm_step++;
                     }
                 }
@@ -310,38 +357,38 @@ void Control_10ms_Loop(void)
             break;
         }
 
-        /* 题目 3 / 4: 8字路径 (自动算出最小旋转角 atan2(BC, AB)=45度, 叠加 angle_add 改大, 最终停到线上) */
+        /* 题目 3 / 4: 官方原题 8 字路径 A->C(斜穿) -> C->B(右弧) -> B->D(斜穿) -> D->A(左弧停线) */
         case 3:
         case 4:
         {
+            float diag_len = sqrtf(g_car_cfg.dist_AB * g_car_cfg.dist_AB + g_car_cfg.dist_BC * g_car_cfg.dist_BC);
             total_diag_angle = Control_GetMinAngle() + g_car_cfg.angle_add;
 
-            if (fsm_step == 1 || fsm_step == 3) /* 沿半圆弧循迹 */
+            if (fsm_step == 1 || fsm_step == 3) /* 斜穿盲区: Step1(A->C右下), Step3(B->D左下) */
             {
-                Drive_Gray_Track(base_speed_slow);
-                if (seg_dist > min_arc_guard && gray_lost_cnt >= 4)
-                {
-                    if (fsm_step == 1)
-                    {
-                        semi_turn_dir = (Odom_GetYaw() >= 0.0f) ? 1.0f : -1.0f;
-                    }
-                    seg_start_dist = Odom_GetTotalDist();
-                    gray_hit_cnt = 0;
-                    fsm_step++;
-                }
-            }
-            else if (fsm_step == 2 || fsm_step == 4) /* 斜穿盲区 */
-            {
-                float diag_len = sqrtf(g_car_cfg.dist_AB * g_car_cfg.dist_AB + g_car_cfg.dist_BC * g_car_cfg.dist_BC);
                 float spd = (seg_dist > diag_len - 20.0f) ? base_speed_slow : base_speed_fast;
 
-                if (fsm_step == 2)
-                    target_yaw = WrapAngle180(180.0f + semi_turn_dir * total_diag_angle);
+                if (fsm_step == 1)
+                    target_yaw = WrapAngle180(-total_diag_angle);
                 else
-                    target_yaw = WrapAngle180(-semi_turn_dir * total_diag_angle);
+                    target_yaw = WrapAngle180(-(180.0f - total_diag_angle));
 
                 Drive_Straight_Yaw(spd, target_yaw);
                 if (seg_dist > diag_len * 0.5f && gray_hit_cnt >= 2)
+                {
+                    seg_start_dist = Odom_GetTotalDist();
+                    arc_start_yaw = Odom_GetYaw();
+                    gray_lost_cnt = 0;
+                    vertex_pause_cnt = 35;
+                    vertex_bias_sum = 0;
+                    vertex_bias_samples = 0;
+                    fsm_step++;
+                }
+            }
+            else if (fsm_step == 2 || fsm_step == 4) /* 沿半圆弧循迹: Step2(C->B右弧), Step4(D->A左弧) */
+            {
+                Drive_Gray_Track(base_speed_slow);
+                if (fabsf(WrapAngle180(Odom_GetYaw() - arc_start_yaw)) >= 140.0f && gray_lost_cnt >= 4)
                 {
                     if (fsm_step == 4)
                     {
@@ -349,8 +396,7 @@ void Control_10ms_Loop(void)
                         if ((g_car_cfg.task_mode == 3 && loop_cnt >= 1) ||
                             (g_car_cfg.task_mode == 4 && loop_cnt >= g_car_cfg.circle_num))
                         {
-                            seg_start_dist = Odom_GetTotalDist();
-                            fsm_step = 5; /* 进入微冲停线状态 */
+                            Control_Stop(); /* 回到 A 点出弧瞬间停在 A 点线上 */
                             break;
                         }
                         fsm_step = 1;
@@ -360,13 +406,11 @@ void Control_10ms_Loop(void)
                         fsm_step++;
                     }
                     seg_start_dist = Odom_GetTotalDist();
-                    gray_lost_cnt = 0;
+                    gray_hit_cnt = 0;
+                    vertex_pause_cnt = 35;
+                    vertex_bias_sum = 0;
+                    vertex_bias_samples = 0;
                 }
-            }
-            else if (fsm_step == 5) /* 压线后稳稳停到线上 */
-            {
-                Drive_Straight_Yaw(base_speed_slow, target_yaw);
-                if (seg_dist >= 1.5f) Control_Stop();
             }
             break;
         }
